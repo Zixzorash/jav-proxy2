@@ -297,7 +297,7 @@ if (path.startsWith("/catalog/movie/jav_th_catalog")) {
 const items = await getParsedM3U();
 let filtered = items;
 let skip = 0;
-const extraMatch = path.match(/jav_th_catalog/(.+).json$/);
+const extraMatch = path.match(/jav_th_catalog\/(.+)\.json$/);
 if (extraMatch) {
 const params = new URLSearchParams(extraMatch[1]);
 const genre = params.get("genre");
