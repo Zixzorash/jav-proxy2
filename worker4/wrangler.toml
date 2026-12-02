@@ -4,4 +4,4 @@ compatibility_date = "2024-11-01"
 
 [vars]
 SECRET_KEY = "JAV-TH_BY_IDOL-CHAMP_2530"
-WORKER_NODES = "https://jav-proxy4.champza55-feb.workers.dev,https://jav-proxy3.champza55-feb.workers.dev,https://jav-proxy2.champza55.workers.dev"
+WORKER_NODES = "https://jav-proxy4.champza55-feb.workers.dev,https://proxy3.jav-proxy3.workers.dev,https://jav-proxy2.champza55-fab.workers.dev"
