@@ -1,0 +1,22 @@
+name: Deploy Cloudflare Worker 3
+
+on:
+  push:
+    branches:
+      - main # ทำงานอัตโนมัติทุกครั้งที่ Push โค้ดขึ้น Branch main
+  workflow_dispatch: # เพิ่มปุ่มกดสั่ง Deploy เองได้จากหน้าเว็บ GitHub
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    name: Deploy to Cloudflare Workers
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Deploy Worker
+        uses: cloudflare/wrangler-action@v3
+        with:
+          workingDirectory: worker3
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN3 }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID3 }}
