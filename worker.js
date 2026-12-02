@@ -1,20 +1,14 @@
-const SECRET_KEY = "JAV-TH_BY_IDOL-CHAMP_2530";
 const M3U_URL = "https://raw.githubusercontent.com/Zixzorash/IPTV/refs/heads/AV-JAPANESE/JAV_BACKUP.m3u";
 const DEFAULT_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 Edg/131.0.0.0";
 
-// =============================================================================
-// ตั้งค่า Multi-Worker Load Balance
-// ใส่ URL ของ Worker ตัวอื่นๆ ที่ใช้โค้ดเดียวกันนี้ (รวมตัวหลักด้วย) เพื่อช่วยกระจายโหลด
-// หากมีตัวเดียวให้ใส่ไว้ 1 รายการตามค่าเริ่มต้นด้านล่างนี้ได้เลยครับ
-// =============================================================================
-const WORKER_NODES = [
-  "https://jav-proxy.champza55.workers.dev"
-  "https://jav-proxy2.champza55.workers.dev",
-  "https://jav-proxy3.champza55.workers.dev"
-];
-
 export default {
   async fetch(request, env, ctx) {
+    // อ่านค่าจาก Environment Variables ใน wrangler.toml (มีค่าสำรองกัน Error)
+    const secretKey = env.SECRET_KEY || "JAV-TH_BY_IDOL-CHAMP_2530";
+    const workerNodes = env.WORKER_NODES
+      ? env.WORKER_NODES.split(",").map(u => u.trim()).filter(Boolean)
+      : [];
+
     const url = new URL(request.url);
     const path = decodeURIComponent(url.pathname);
 
@@ -31,7 +25,7 @@ export default {
       path.startsWith("/meta/") ||
       path.startsWith("/stream/")
     ) {
-      return handleStremioAddon(url, path);
+      return handleStremioAddon(url, path, secretKey, workerNodes);
     }
 
     // =========================================================================
@@ -41,7 +35,7 @@ export default {
       return new Response("OK - Worker Active");
     }
 
-    if (url.searchParams.get("key") !== SECRET_KEY) {
+    if (url.searchParams.get("key") !== secretKey) {
       return new Response("Forbidden", { status: 403 });
     }
 
@@ -153,9 +147,9 @@ export default {
       const pipeSuffix = forwardParams.length > 0 ? `|${forwardParams.join("&")}` : "";
 
       const buildProxySegmentUrl = (segmentRawUrl) => {
-        const nodeBase = getBalancedWorker(url.origin);
+        const nodeBase = getBalancedWorker(url.origin, workerNodes);
         const fullTarget = `${segmentRawUrl}${pipeSuffix}`;
-        return `${nodeBase}/proxy?key=${SECRET_KEY}&url=${encodeURIComponent(fullTarget)}`;
+        return `${nodeBase}/proxy?key=${secretKey}&url=${encodeURIComponent(fullTarget)}`;
       };
 
       // เขียนทับ URI="..." ในแท็ก #EXT-X-KEY หรือ #EXT-X-MEDIA (เช่นไฟล์ซับ/เสียงแยก)
@@ -252,30 +246,31 @@ async function getGofileToken(userAgent, ctx, forceRefresh = false) {
 // =============================================================================
 // ระบบสุ่มเลือก Worker Node สำหรับ Multi-Worker Load Balance
 // =============================================================================
-function getBalancedWorker(fallbackOrigin) {
-  if (!WORKER_NODES || WORKER_NODES.length === 0) {
+function getBalancedWorker(fallbackOrigin, workerNodes) {
+  if (!workerNodes || workerNodes.length === 0) {
     return fallbackOrigin;
   }
-  const randomIndex = Math.floor(Math.random() * WORKER_NODES.length);
-  return WORKER_NODES[randomIndex].replace(/\/$/, "");
+  const randomIndex = Math.floor(Math.random() * workerNodes.length);
+  return workerNodes[randomIndex].replace(/\/$/, "");
 }
 
 // =============================================================================
 // ระบบ Stremio / Nuvio / Anantplay Addon
 // =============================================================================
-async function handleStremioAddon(url, path) {
+async function handleStremioAddon(url, path, secretKey, workerNodes) {
   const jsonHeaders = {
     ...corsHeaders(),
-"Content-Type": "application/json; charset=utf-8"
-};
-try {
-// 1. Manifest
-if (path === "/manifest.json") {
-const items = await getParsedM3U();
-const genres = [...new Set(items.map(i => i.group).filter(Boolean))].sort();
-const manifest = {
-id: "org.zixzorash.jav.vod",
-version: "1.1.0",
+    "Content-Type": "application/json; charset=utf-8"
+  };
+
+  try {
+    // 1. Manifest
+    if (path === "/manifest.json") {
+      const items = await getParsedM3U();
+      const genres = [...new Set(items.map(i => i.group).filter(Boolean))].sort();
+      const manifest = {
+        id: "org.zixzorash.jav.vod",
+        version: "1.1.0",
 name: "JAV-TH VOD (Private)",
 description: "VOD M3U Addon พร้อมซับไทย, Multi-Worker และระบบ Proxy",
 logo: "https://iili.io",
@@ -380,8 +375,8 @@ const targetWithPipe = pipeHeaders.length > 0
 ? ${cleanUrl}|${pipeHeaders.join("&")}
 : cleanUrl;
 // สุ่มเลือก Worker Node จาก WORKER_NODES
-const workerBase = getBalancedWorker(url.origin);
-const proxyUrl = ${workerBase}/proxy?key=${SECRET_KEY}&url=${encodeURIComponent(targetWithPipe)};
+const workerBase = getBalancedWorker(url.origin, workerNodes);
+const proxyUrl = ${workerBase}/proxy?key=${secretKey}&url=${encodeURIComponent(targetWithPipe)};
 streams.push({
 name: 🛡️ Proxy #${index + 1},
 title: ${hostLabel} (ผ่าน Proxy)${item.subtitle ? " [มีซับไทย]" : ""},
