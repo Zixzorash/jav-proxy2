@@ -271,216 +271,246 @@ async function handleStremioAddon(url, path, secretKey, workerNodes) {
       const manifest = {
         id: "org.zixzorash.jav.vod",
         version: "1.1.0",
-name: "JAV-TH VOD (Private)",
-description: "VOD M3U Addon พร้อมซับไทย, Multi-Worker และระบบ Proxy",
-logo: "https://iili.io",
-resources: ["catalog", "meta", "stream"],
-types: ["movie"],
-catalogs: [
-{
-type: "movie",
-id: "jav_th_catalog",
-name: "JAV ซับไทย",
-extra: [
-{ name: "genre", options: genres, isRequired: false },
-{ name: "search", isRequired: false },
-{ name: "skip", isRequired: false }
-]
+        name: "JAV-TH VOD (Private)",
+        description: "VOD M3U Addon พร้อมซับไทย, Multi-Worker และระบบ Proxy",
+        logo: "https://iili.io",
+        resources: ["catalog", "meta", "stream"],
+        types: ["movie"],
+        catalogs: [
+          {
+            type: "movie",
+            id: "jav_th_catalog",
+            name: "JAV ซับไทย",
+            extra: [
+              { name: "genre", options: genres, isRequired: false },
+              { name: "search", isRequired: false },
+              { name: "skip", isRequired: false }
+            ]
+          }
+        ],
+        idPrefixes: ["jav_"]
+      };
+      return new Response(JSON.stringify(manifest, null, 2), { headers: jsonHeaders });
+    }
+
+    // 2. Catalog
+    if (path.startsWith("/catalog/movie/jav_th_catalog")) {
+      const items = await getParsedM3U();
+      let filtered = items;
+      let skip = 0;
+
+      const extraMatch = path.match(/jav_th_catalog\/(.+)\.json$/);
+      if (extraMatch) {
+        const params = new URLSearchParams(extraMatch[1]);
+        const genre = params.get("genre");
+        const search = params.get("search");
+        if (params.get("skip")) skip = parseInt(params.get("skip"), 10) || 0;
+
+        if (genre) {
+          filtered = filtered.filter(i => i.group.toLowerCase() === genre.toLowerCase());
+        }
+        if (search) {
+          const q = search.toLowerCase();
+          filtered = filtered.filter(
+            i => i.name.toLowerCase().includes(q) || i.group.toLowerCase().includes(q)
+          );
+        }
+      }
+
+      const paged = filtered.slice(skip, skip + 100);
+      const metas = paged.map(item => ({
+        id: item.id,
+        type: "movie",
+        name: item.name,
+        poster: item.logo,
+        posterShape: "landscape",
+        genres: [item.group],
+        description: `นักแสดง / หมวดหมู่: ${item.group}`
+      }));
+
+      return new Response(JSON.stringify({ metas }), { headers: jsonHeaders });
+    }
+
+    // 3. Meta
+    if (path.startsWith("/meta/movie/jav_")) {
+      const idMatch = path.match(/\/meta\/movie\/(jav_\d+)\.json$/);
+      if (!idMatch) return new Response(JSON.stringify({ meta: null }), { headers: jsonHeaders });
+
+      const items = await getParsedM3U();
+      const item = items.find(i => i.id === idMatch[1]);
+      if (!item) return new Response(JSON.stringify({ meta: null }), { headers: jsonHeaders });
+
+      const meta = {
+        id: item.id,
+        type: "movie",
+        name: item.name,
+        poster: item.logo,
+        background: item.logo,
+        posterShape: "landscape",
+        genres: [item.group],
+        description: `รหัสเรื่อง: ${item.name}\nหมวดหมู่/นักแสดง: ${item.group}\nจำนวนลิงก์สำรอง: ${item.urls.length} ลิงก์`
+      };
+
+      return new Response(JSON.stringify({ meta }), { headers: jsonHeaders });
+    }
+
+    // 4. Stream
+    if (path.startsWith("/stream/movie/jav_")) {
+      const idMatch = path.match(/\/stream\/movie\/(jav_\d+)\.json$/);
+      if (!idMatch) return new Response(JSON.stringify({ streams: [] }), { headers: jsonHeaders });
+
+      const items = await getParsedM3U();
+      const item = items.find(i => i.id === idMatch[1]);
+      if (!item) return new Response(JSON.stringify({ streams: [] }), { headers: jsonHeaders });
+
+      const streams = [];
+      const subtitles = item.subtitle
+        ? [{ id: "th_sub", url: item.subtitle, lang: "tha" }]
+        : [];
+
+      item.urls.forEach((rawUrl, index) => {
+        const cleanUrl = rawUrl.trim();
+        let hostLabel = `Server ${index + 1}`;
+        try {
+          const u = new URL(cleanUrl);
+          if (u.hostname.includes("googleusercontent")) hostLabel = "Google Video";
+          else if (u.hostname.includes("sajikacash")) hostLabel = "Sajika CDN";
+          else if (u.hostname.includes("b-cdn")) hostLabel = "Bunny CDN";
+          else if (u.hostname.includes("r2.dev")) hostLabel = "Cloudflare R2";
+          else if (u.hostname.includes("gofile.io")) hostLabel = "Gofile.io";
+          else hostLabel = u.hostname;
+        } catch (_) {}
+
+        // สร้างพารามิเตอร์คั่นด้วย | เพื่อส่งต่อ Header ไปยัง Proxy
+        const pipeHeaders = [];
+        if (item.userAgent) pipeHeaders.push(`User-Agent=${item.userAgent}`);
+        if (item.referrer) pipeHeaders.push(`Referer=${item.referrer}`);
+        const targetWithPipe = pipeHeaders.length > 0
+          ? `${cleanUrl}|${pipeHeaders.join("&")}`
+          : cleanUrl;
+
+        // สุ่มเลือก Worker Node จาก WORKER_NODES
+        const workerBase = getBalancedWorker(url.origin, workerNodes);
+        const proxyUrl = `${workerBase}/proxy?key=${secretKey}&url=${encodeURIComponent(targetWithPipe)}`;
+
+        streams.push({
+          name: `🛡️ Proxy #${index + 1}`,
+          title: `${hostLabel} (ผ่าน Proxy)${item.subtitle ? " [มีซับไทย]" : ""}`,
+          url: proxyUrl,
+          subtitles,
+          behaviorHints: {
+            notWebReady: true
+          }
+        });
+
+        // ตัวเลือกเล่นลิงก์ตรง
+        streams.push({
+          name: `⚡ Direct #${index + 1}`,
+          title: `${hostLabel} (ลิงก์ตรง)${item.subtitle ? " [มีซับไทย]" : ""}`,
+          url: cleanUrl,
+          subtitles,
+          behaviorHints: {
+            notWebReady: true,
+            proxyHeaders: {
+              request: {
+                "User-Agent": item.userAgent || DEFAULT_UA,
+                ...(item.referrer ? { "Referer": item.referrer } : {})
+              }
+            }
+          }
+        });
+      });
+
+      return new Response(JSON.stringify({ streams }), { headers: jsonHeaders });
+    }
+
+    return new Response(JSON.stringify({ error: "Not Found" }), { status: 404, headers: jsonHeaders });
+  } catch (err) {
+    return new Response(JSON.stringify({ error: err.message }), { status: 500, headers: jsonHeaders });
+  }
 }
-],
-idPrefixes: ["jav_"]
-};
-return new Response(JSON.stringify(manifest, null, 2), { headers: jsonHeaders });
-}
-// 2. Catalog
-if (path.startsWith("/catalog/movie/jav_th_catalog")) {
-const items = await getParsedM3U();
-let filtered = items;
-let skip = 0;
-const extraMatch = path.match(/jav_th_catalog\/(.+)\.json$/);
-if (extraMatch) {
-const params = new URLSearchParams(extraMatch[1]);
-const genre = params.get("genre");
-const search = params.get("search");
-if (params.get("skip")) skip = parseInt(params.get("skip"), 10) || 0;
-if (genre) {
-filtered = filtered.filter(i => i.group.toLowerCase() === genre.toLowerCase());
-}
-if (search) {
-const q = search.toLowerCase();
-filtered = filtered.filter(
-i => i.name.toLowerCase().includes(q) || i.group.toLowerCase().includes(q)
-);
-}
-}
-const paged = filtered.slice(skip, skip + 100);
-const metas = paged.map(item => ({
-id: item.id,
-type: "movie",
-name: item.name,
-poster: item.logo,
-posterShape: "landscape",
-genres: [item.group],
-description: นักแสดง / หมวดหมู่: ${item.group}
-}));
-return new Response(JSON.stringify({ metas }), { headers: jsonHeaders });
-}
-// 3. Meta
-if (path.startsWith("/meta/movie/jav_")) {
-const idMatch = path.match(//meta/movie/(jav_\d+).json$/);
-if (!idMatch) return new Response(JSON.stringify({ meta: null }), { headers: jsonHeaders });
-const items = await getParsedM3U();
-const item = items.find(i => i.id === idMatch[1]);
-if (!item) return new Response(JSON.stringify({ meta: null }), { headers: jsonHeaders });
-const meta = {
-id: item.id,
-type: "movie",
-name: item.name,
-poster: item.logo,
-background: item.logo,
-posterShape: "landscape",
-genres: [item.group],
-description: รหัสเรื่อง: ${item.name}\nหมวดหมู่/นักแสดง: ${item.group}\nจำนวนลิงก์สำรอง: ${item.urls.length} ลิงก์
-};
-return new Response(JSON.stringify({ meta }), { headers: jsonHeaders });
-}
-// 4. Stream
-if (path.startsWith("/stream/movie/jav_")) {
-const idMatch = path.match(//stream/movie/(jav_\d+).json$/);
-if (!idMatch) return new Response(JSON.stringify({ streams: [] }), { headers: jsonHeaders });
-const items = await getParsedM3U();
-const item = items.find(i => i.id === idMatch[1]);
-if (!item) return new Response(JSON.stringify({ streams: [] }), { headers: jsonHeaders });
-const streams = [];
-const subtitles = item.subtitle
-? [{ id: "th_sub", url: item.subtitle, lang: "tha" }]
-: [];
-item.urls.forEach((rawUrl, index) => {
-const cleanUrl = rawUrl.trim();
-let hostLabel = Server ${index + 1};
-try {
-const u = new URL(cleanUrl);
-if (u.hostname.includes("googleusercontent")) hostLabel = "Google Video";
-else if (u.hostname.includes("sajikacash")) hostLabel = "Sajika CDN";
-else if (u.hostname.includes("b-cdn")) hostLabel = "Bunny CDN";
-else if (u.hostname.includes("r2.dev")) hostLabel = "Cloudflare R2";
-else if (u.hostname.includes("gofile.io")) hostLabel = "Gofile.io";
-else hostLabel = u.hostname;
-} catch (_) {}
-// สร้างพารามิเตอร์คั่นด้วย | เพื่อส่งต่อ Header ไปยัง Proxy
-const pipeHeaders = [];
-if (item.userAgent) pipeHeaders.push(User-Agent=${item.userAgent});
-if (item.referrer) pipeHeaders.push(Referer=${item.referrer});
-const targetWithPipe = pipeHeaders.length > 0
-? ${cleanUrl}|${pipeHeaders.join("&")}
-: cleanUrl;
-// สุ่มเลือก Worker Node จาก WORKER_NODES
-const workerBase = getBalancedWorker(url.origin, workerNodes);
-const proxyUrl = ${workerBase}/proxy?key=${secretKey}&url=${encodeURIComponent(targetWithPipe)};
-streams.push({
-name: 🛡️ Proxy #${index + 1},
-title: ${hostLabel} (ผ่าน Proxy)${item.subtitle ? " [มีซับไทย]" : ""},
-url: proxyUrl,
-subtitles,
-behaviorHints: {
-notWebReady: true
-}
-});
-// ตัวเลือกเล่นลิงก์ตรง
-streams.push({
-name: ⚡ Direct #${index + 1},
-title: ${hostLabel} (ลิงก์ตรง)${item.subtitle ? " [มีซับไทย]" : ""},
-url: cleanUrl,
-subtitles,
-behaviorHints: {
-notWebReady: true,
-proxyHeaders: {
-request: {
-"User-Agent": item.userAgent || DEFAULT_UA,
-...(item.referrer ? { "Referer": item.referrer } : {})
-}
-}
-}
-});
-});
-return new Response(JSON.stringify({ streams }), { headers: jsonHeaders });
-}
-return new Response(JSON.stringify({ error: "Not Found" }), { status: 404, headers: jsonHeaders });
-} catch (err) {
-return new Response(JSON.stringify({ error: err.message }), { status: 500, headers: jsonHeaders });
-}
-}
+
 // =============================================================================
 // ฟังก์ชันอ่านและแปลงไฟล์ M3U (Cache 10 นาที)
 // =============================================================================
 async function getParsedM3U() {
-const cache = caches.default;
-const cacheKey = new Request(M3U_URL);
-let response = await cache.match(cacheKey);
-if (!response) {
-const fetched = await fetch(M3U_URL);
-if (!fetched.ok) throw new Error("ไม่สามารถดึงไฟล์ M3U จาก GitHub ได้");
-const text = await fetched.text();
-response = new Response(text, {
-headers: { "Cache-Control": "public, max-age=600" }
-});
-await cache.put(cacheKey, response.clone());
+  const cache = caches.default;
+  const cacheKey = new Request(M3U_URL);
+  let response = await cache.match(cacheKey);
+
+  if (!response) {
+    const fetched = await fetch(M3U_URL);
+    if (!fetched.ok) throw new Error("ไม่สามารถดึงไฟล์ M3U จาก GitHub ได้");
+    const text = await fetched.text();
+    response = new Response(text, {
+      headers: { "Cache-Control": "public, max-age=600" }
+    });
+    await cache.put(cacheKey, response.clone());
+  }
+
+  const m3uText = await response.text();
+  return parseM3U(m3uText);
 }
-const m3uText = await response.text();
-return parseM3U(m3uText);
-}
+
 function parseM3U(text) {
-const lines = text.split(/\r?\n/);
-const items = [];
-let current = null;
-for (let rawLine of lines) {
-const line = rawLine.trim();
-if (!line) continue;
-if (line.startsWith("#EXTINF:")) {
-if (current && current.urls.length > 0) {
-items.push(current);
+  const lines = text.split(/\r?\n/);
+  const items = [];
+  let current = null;
+
+  for (let rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+
+    if (line.startsWith("#EXTINF:")) {
+      if (current && current.urls.length > 0) {
+        items.push(current);
+      }
+
+      const logoMatch = line.match(/tvg-logo="([^"]+)"/);
+      const groupMatch = line.match(/group-title="([^"]+)"/);
+      const commaIdx = line.lastIndexOf(",");
+      const title = commaIdx !== -1 ? line.slice(commaIdx + 1).trim() : "Unknown Title";
+
+      current = {
+        id: `jav_${items.length + 1}`,
+        name: title,
+        logo: logoMatch ? logoMatch[1] : "",
+        group: groupMatch ? groupMatch[1].trim() : "Uncategorized",
+        userAgent: "",
+        referrer: "",
+        subtitle: "",
+        urls: []
+      };
+    } else if (current) {
+      if (line.startsWith("#EXTVLCOPT:http-user-agent=")) {
+        current.userAgent = line.replace("#EXTVLCOPT:http-user-agent=", "").trim();
+      } else if (line.startsWith("#EXTVLCOPT:http-referrer=")) {
+        current.referrer = line.replace("#EXTVLCOPT:http-referrer=", "").trim();
+      } else if (line.startsWith("#EXT-X-MEDIA:") && line.includes("TYPE=SUBTITLES")) {
+        const uriMatch = line.match(/URI="([^"]+)"/);
+        if (uriMatch && uriMatch[1].trim() !== "") {
+          current.subtitle = uriMatch[1].trim();
+        }
+      } else if (!line.startsWith("#")) {
+        if (line.startsWith("http://") || line.startsWith("https://")) {
+          current.urls.push(line);
+        }
+      }
+    }
+  }
+
+  if (current && current.urls.length > 0) {
+    items.push(current);
+  }
+
+  return items;
 }
-const logoMatch = line.match(/tvg-logo="([^"]+)"/);
-const groupMatch = line.match(/group-title="([^"]+)"/);
-const commaIdx = line.lastIndexOf(",");
-const title = commaIdx !== -1 ? line.slice(commaIdx + 1).trim() : "Unknown Title";
-current = {
-id: jav_${items.length + 1},
-name: title,
-logo: logoMatch ? logoMatch[1] : "",
-group: groupMatch ? groupMatch[1].trim() : "Uncategorized",
-userAgent: "",
-referrer: "",
-subtitle: "",
-urls: []
-};
-} else if (current) {
-if (line.startsWith("#EXTVLCOPT:http-user-agent=")) {
-current.userAgent = line.replace("#EXTVLCOPT:http-user-agent=", "").trim();
-} else if (line.startsWith("#EXTVLCOPT:http-referrer=")) {
-current.referrer = line.replace("#EXTVLCOPT:http-referrer=", "").trim();
-} else if (line.startsWith("#EXT-X-MEDIA:") && line.includes("TYPE=SUBTITLES")) {
-const uriMatch = line.match(/URI="([^"]+)"/);
-if (uriMatch && uriMatch[1].trim() !== "") {
-current.subtitle = uriMatch[1].trim();
-}
-} else if (!line.startsWith("#")) {
-if (line.startsWith("http://") || line.startsWith("https://")) {
-current.urls.push(line);
-}
-}
-}
-}
-if (current && current.urls.length > 0) {
-items.push(current);
-}
-return items;
-}
+
 function corsHeaders() {
-return {
-"Access-Control-Allow-Origin": "*",
-"Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
-"Access-Control-Allow-Headers": "Range, Content-Type",
-"Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges"
-};
+  return {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+    "Access-Control-Allow-Headers": "Range, Content-Type",
+    "Access-Control-Expose-Headers": "Content-Length, Content-Range, Accept-Ranges"
+  };
 }
